@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>实时协作笔记本</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Arial', sans-serif;
+            background-color: #f5f7fa;
+        }
+
+        .navbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1rem 2rem;
+            background-color: #2c3e50;
+            color: white;
+        }
+
+        .logo {
+            font-size: 1.5rem;
+            font-weight: bold;
+        }
+
+        .status-indicator {
+            padding: 0.25rem 0.75rem;
+            border-radius: 15px;
+            font-size: 0.9rem;
+        }
+
+        .status-online {
+            background-color: #2ecc71;
+        }
+
+        .status-offline {
+            background-color: #e74c3c;
+        }
+
+        .main-container {
+            display: flex;
+            height: calc(100vh - 60px);
+        }
+
+        .sidebar {
+            width: 250px;
+            background-color: #ecf0f1;
+            padding: 1rem;
+            border-right: 1px solid #bdc3c7;
+        }
+
+        .editor-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .editor-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1rem;
+            background-color: white;
+            border-bottom: 1px solid #ecf0f1;
+        }
+
+        #noteTitle {
+            flex: 1;
+            font-size: 1.2rem;
+            border: none;
+            outline: none;
+            background: transparent;
+        }
+
+        .editor {
+            flex: 1;
+            padding: 2rem;
+            overflow-y: auto;
+            background-color: white;
+            line-height: 1.6;
+            min-height: 300px;
+        }
+
+        .editor:focus {
+            outline: none;
+        }
+
+        button {
+            padding: 0.5rem 1rem;
+            margin: 0 0.25rem;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            background-color: #3498db;
+            color: white;
+        }
+
+        button:hover {
+            background-color: #2980b9;
+        }
+
+        .collaboration-info {
+            background-color: #d5f4e6;
+            padding: 0.5rem;
+            text-align: center;
+            border-top: 1px solid #80cbc4;
+        }
+
+        .users-list {
+            display: flex;
+            gap: 0.5rem;
+            margin-top: 0.5rem;
+        }
+
+        .user-indicator {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background-color: #2ecc71;
+        }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <nav class="navbar">
+            <div class="logo">实时协作笔记本</div>
+            <div class="nav-buttons">
+                <span class="status-indicator status-online" id="connectionStatus">已连接</span>
+                <span id="collaborationStatus">协作模式</span>
+            </div>
+        </nav>
+
+        <div class="main-container">
+            <div class="sidebar">
+                <h3>笔记本列表</h3>
+                <ul id="notebookList">
+                    <li><a href="#" data-id="default">默认笔记本</a></li>
+                    <li><a href="#" data-id="project">项目笔记</a></li>
+                    <li><a href="#" data-id="meeting">会议记录</a></li>
+                </ul>
+                <button id="newNotebookBtn">新建笔记本</button>
+            </div>
+            
+            <div class="editor-container">
+                <div class="editor-header">
+                    <input type="text" id="noteTitle" value="协作笔记">
+                    <div class="editor-controls">
+                        <button id="shareBtn">分享链接</button>
+                    </div>
+                </div>
+                
+                <div id="editor" contenteditable="true" class="editor">
+                    欢迎使用实时协作笔记本！<br><br>邀请朋友一起编辑吧...
+                </div>
+                
+                <div class="collaboration-info">
+                    <div>实时协作中</div>
+                    <div class="users-list" id="usersList">
+                        <div class="user-indicator" title="您"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        class CollaborativeNotebook {
+            constructor() {
+                this.socket = io();
+                this.currentNotebookId = 'default';
+                this.isTyping = false;
+                this.typingTimeout = null;
+                
+                this.initializeEventListeners();
+                this.setupSocketEvents();
+                this.loadCurrentNotebook();
+            }
+            
+            initializeEventListeners() {
+                document.getElementById('editor').addEventListener('input', this.handleEditorChange.bind(this));
+                document.getElementById('noteTitle').addEventListener('input', this.handleTitleChange.bind(this));
+                
+                document.querySelectorAll('#notebookList a').forEach(link => {
+                    link.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        this.changeNotebook(e.target.dataset.id);
+                    });
+                });
+                
+                document.getElementById('shareBtn').addEventListener('click', () => {
+                    this.shareNotebook();
+                });
+            }
+            
+            setupSocketEvents() {
+                this.socket.on('connect', () => {
+                    console.log('已连接到服务器');
+                    document.getElementById('connectionStatus').className = 'status-indicator status-online';
+                    this.joinCurrentNotebook();
+                });
+                
+                this.socket.on('disconnect', () => {
+                    console.log('与服务器断开连接');
+                    document.getElementById('connectionStatus').className = 'status-indicator status-offline';
+                });
+                
+                this.socket.on('initial_content', (data) => {
+                    document.getElementById('editor').innerHTML = data.content;
+                    document.getElementById('noteTitle').value = data.title;
+                });
+                
+                this.socket.on('content_updated', (data) => {
+                    if (data.userId !== this.socket.id) {
+                        document.getElementById('editor').innerHTML = data.content;
+                        if (data.title) {
+                            document.getElementById('noteTitle').value = data.title;
+                        }
+                    }
+                });
+                
+                this.socket.on('user_joined', (data) => {
+                    console.log(data.message);
+                    this.addUserIndicator();
+                });
+            }
+            
+            joinCurrentNotebook() {
+                this.socket.emit('join_notebook', {
+                    notebookId: this.currentNotebookId
+                });
+            }
+            
+            handleEditorChange() {
+                if (!this.isTyping) {
+                    this.isTyping = true;
+                    this.sendContentUpdate();
+                }
+                
+                clearTimeout(this.typingTimeout);
+                this.typingTimeout = setTimeout(() => {
+                    this.sendContentUpdate();
+                    this.isTyping = false;
+                }, 500);
+            }
+            
+            handleTitleChange() {
+                clearTimeout(this.typingTimeout);
+                this.typingTimeout = setTimeout(() => {
+                    this.sendContentUpdate();
+                }, 1000);
+            }
+            
+            sendContentUpdate() {
+                const content = document.getElementById('editor').innerHTML;
+                const title = document.getElementById('noteTitle').value;
+                
+                this.socket.emit('content_update', {
+                    notebookId: this.currentNotebookId,
+                    content: content,
+                    title: title
+                });
+            }
+            
+            changeNotebook(notebookId) {
+                this.currentNotebookId = notebookId;
+                this.joinCurrentNotebook();
+            }
+            
+            loadCurrentNotebook() {
+                fetch('/api/notebooks/' + this.currentNotebookId)
+                    .then(response => response.json())
+                    .then(data => {
+                        document.getElementById('editor').innerHTML = data.content;
+                        document.getElementById('noteTitle').value = data.title;
+                    })
+                    .catch(error => {
+                        console.error('加载笔记本失败:', error);
+                    });
+            }
+            
+            shareNotebook() {
+                const shareLink = window.location.href.split('?')[0] + '?notebook=' + this.currentNotebookId;
+                
+                navigator.clipboard.writeText(shareLink).then(() => {
+                    alert('分享链接已复制到剪贴板！');
+                }).catch(() => {
+                    prompt('复制以下链接分享给朋友:', shareLink);
+                });
+            }
+            
+            addUserIndicator() {
+                const usersList = document.getElementById('usersList');
+                const userIndicator = document.createElement('div');
+                userIndicator.className = 'user-indicator';
+                userIndicator.style.backgroundColor = '#' + Math.floor(Math.random()*16777215).toString(16);
+                userIndicator.title = '协作者';
+                usersList.appendChild(userIndicator);
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            new CollaborativeNotebook();
+        });
+    </script>
+</body>
+</html>
